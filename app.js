@@ -26,7 +26,7 @@ afterhours:{name:"After Hours",dark:true,bg:"#211f34",panel:"#302d47",surface:"#
 };
 const spinOptions={mechanical:'Mechanisch',drum:'Trommelwirbel',arcade:'Retro-Arcade',tension:'Spannung',wood:'Holzklack',metal:'Metallklick',pop:'Pop',digital:'Digital-Tick',off:'Aus'};
 const endOptions={bell:'Glocke',ding:'Ding-Dong',fanfare:'Fanfare',arcade:'Retro-Arcade',marimba:'Marimba',gong:'Warmer Gong',chime:'Windspiel',spark:'Synth-Glanz',off:'Aus'};
-const defaults={duration:3,spinSound:'mechanical',endSound:'bell',noRepeat:true,theme:'fuji'};
+const defaults={duration:3,spinSound:'mechanical',endSound:'bell',noRepeat:false,theme:'fuji'};
 const KEY='turno-v1';
 const uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2);
 const today=()=>{let d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
@@ -40,11 +40,11 @@ function normalize(data){
  const settings={...defaults,...data.settings};delete settings.font;settings.duration=clamp(Number(settings.duration)||3,2,20);settings.noRepeat=!!settings.noRepeat;
  if(!Object.hasOwn(spinOptions,settings.spinSound))settings.spinSound=defaults.spinSound;if(!Object.hasOwn(endOptions,settings.endSound))settings.endSound=defaults.endSound;if(!Object.hasOwn(themes,settings.theme))settings.theme='fuji';
  const classes=data.classes.map(raw=>{
-  if(!raw||typeof raw.name!=='string'||!raw.name.trim()||!Array.isArray(raw.students)||raw.students.length>30)throw new Error('Eine Klasse in der Datei ist ungültig (maximal 30 Schüler).');
+  if(!raw||typeof raw.name!=='string'||!raw.name.trim()||!Array.isArray(raw.students))throw new Error('Eine Klasse in der Datei ist ungültig.');
   let seen=new Set();const students=raw.students.map(s=>{if(!s||typeof s.name!=='string'||!s.name.trim())throw new Error('Ungültiger Schülername.');let id=typeof s.id==='string'&&!seen.has(s.id)?s.id:uid();seen.add(id);return {id,name:s.name.trim().slice(0,100),present:s.present!==false}});
-  let ids=students.map(s=>s.id);const cleanList=a=>Array.isArray(a)?[...new Set(a.filter(id=>ids.includes(id)))]:[];
-  let order=cleanList(raw.order);order.push(...shuffle(ids.filter(id=>!order.includes(id))));
-  const c={id:typeof raw.id==='string'?raw.id:uid(),name:raw.name.trim().slice(0,80),students,order,used:cleanList(raw.used),queue:cleanList(raw.queue).filter(id=>students.some(s=>s.id===id&&s.present)),day:raw.day||today(),last:ids.includes(raw.last)?raw.last:null,display:cleanList(raw.display),rotation:Number.isFinite(raw.rotation)?mod(raw.rotation,Math.PI*2):0};if(!c.display.includes(c.last))c.last=null;
+  let ids=students.map(s=>s.id),idSet=new Set(ids),presentSet=new Set(students.filter(s=>s.present).map(s=>s.id));const cleanList=a=>Array.isArray(a)?[...new Set(a.filter(id=>idSet.has(id)))]:[];
+  let order=cleanList(raw.order),included=new Set(order);order=order.concat(shuffle(ids.filter(id=>!included.has(id))));
+  const c={id:typeof raw.id==='string'?raw.id:uid(),name:raw.name.trim().slice(0,80),students,order,used:cleanList(raw.used),queue:cleanList(raw.queue).filter(id=>presentSet.has(id)),day:raw.day||today(),last:ids.includes(raw.last)?raw.last:null,display:cleanList(raw.display),rotation:Number.isFinite(raw.rotation)?mod(raw.rotation,Math.PI*2):0};if(!c.display.includes(c.last))c.last=null;
   return c;
  });
  let seen=new Set();for(const c of classes){if(seen.has(c.id))c.id=uid();seen.add(c.id)}
@@ -60,8 +60,8 @@ function daily(){let changed=false;for(const c of state.classes){if(c.day!==toda
 function toast(msg){const t=$('#toast');t.textContent=msg;t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,3200)}
 function currentTheme(){return themes[state.settings.theme]||themes.fuji}
 function applyTheme(){const t=currentTheme();for(const k of ['bg','ink','panel','surface','line','muted','accent'])document.documentElement.style.setProperty('--'+k,t[k]);document.documentElement.style.setProperty('--primary',t.ink);document.documentElement.style.setProperty('--primaryText',contrast(t.ink));document.documentElement.style.colorScheme=t.dark?'dark':'light';document.querySelector('meta[name=theme-color]').content=t.bg;drawRibbons()}
-function presentIds(c){return c?c.order.filter(id=>c.students.some(s=>s.id===id&&s.present)):[]}
-function eligible(c){return presentIds(c).filter(id=>!state.settings.noRepeat||!c.used.includes(id))}
+function presentIds(c){if(!c)return [];const present=new Set(c.students.filter(s=>s.present).map(s=>s.id));return c.order.filter(id=>present.has(id))}
+function eligible(c){const present=presentIds(c);if(!state.settings.noRepeat||!c)return present;const used=new Set(c.used);return present.filter(id=>!used.has(id))}
 function eligibleOrNext(c){const e=eligible(c);return e.length?e:presentIds(c)}
 // A class owns its ordered, explicitly targeted hits. Absent or deleted students cannot stay queued.
 function pruneQueue(c){if(!c)return;const present=new Set(presentIds(c));c.queue=[...new Set((c.queue||[]).filter(id=>present.has(id)))];}
@@ -78,18 +78,23 @@ function drawWheel(ids=currentIds,angle=rot){
  ctx.save();ctx.translate(center,center);ctx.rotate(angle);
  ctx.beginPath();ctx.arc(0,0,rimR,0,TAU);ctx.fillStyle='#181714';ctx.fill();
  if(!n){ctx.beginPath();ctx.arc(0,0,faceR,0,TAU);ctx.fillStyle=t.surface;ctx.fill();ctx.restore();return}
- const a=TAU/n;
+ const a=TAU/n,names=new Map((cls()?.students||[]).map(s=>[s.id,s.name]));
  for(let i=0;i<n;i++){let middle=-Math.PI/2+i*a,start=middle-a/2,end=middle+a/2,ci=i%colors.length;if(n>1&&i===n-1&&ci===0)ci=colors.length-1;
- const color=colors[ci];ctx.fillStyle=color;ctx.beginPath();if(n===1){ctx.arc(0,0,faceR,0,TAU)}else{ctx.moveTo(0,0);ctx.arc(0,0,faceR,start,end+.0007);ctx.closePath()}ctx.fill();
- const name=nameOf(ids[i]);ctx.save();ctx.rotate(middle);
+ const color=colors[ci];ctx.fillStyle=color;ctx.beginPath();if(n===1){ctx.arc(0,0,faceR,0,TAU)}else{ctx.moveTo(0,0);ctx.arc(0,0,faceR,start,end+Math.min(.0007,a*.02));ctx.closePath()}ctx.fill();
+ const name=names.get(ids[i])||'';ctx.save();ctx.rotate(middle);
  // All labels remain printed on the wheel: correctly oriented at 3 o'clock, inverted at 9.
  const textEnd=faceR-31,maxLen=textEnd-125;
  let size=clamp(n<=8?55: n<=16?45: 35,23,55);ctx.font='800 '+size+'px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
  let measured=ctx.measureText(name).width;
  // Fit both radial length and available wedge width at the inner edge.
- while(size>17&&(measured>maxLen||(n>2&&size>2*(textEnd-measured)*Math.tan(a/2)*.80))){size--;ctx.font='800 '+size+'px -apple-system,BlinkMacSystemFont,Arial,sans-serif';measured=ctx.measureText(name).width}
+ if(n<=30){while(size>17&&(measured>maxLen||(n>2&&size>2*(textEnd-measured)*Math.tan(a/2)*.80))){size--;ctx.font='800 '+size+'px -apple-system,BlinkMacSystemFont,Arial,sans-serif';measured=ctx.measureText(name).width}}
+ else{ // Dense wheels must fit names in the narrower wedges, without a fixed minimum font size.
+  const glyphRatio=measured/size,slope=2*Math.tan(a/2)*.80;
+  size=Math.max(.01,Math.min(size,maxLen/Math.max(glyphRatio,.001),slope*textEnd/(1+slope*glyphRatio)));
+  ctx.font='800 '+size+'px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
+ }
  ctx.textAlign='right';ctx.textBaseline='middle';ctx.fillStyle=contrast(color);ctx.fillText(name,textEnd,0,maxLen);ctx.restore();
- if(n>1){let b=end;ctx.fillStyle='#fff9ef';ctx.beginPath();ctx.arc(markerR*Math.cos(b),markerR*Math.sin(b),n>22?8:10,0,TAU);ctx.fill()}
+ if(n>1){let b=end;ctx.fillStyle='#fff9ef';ctx.beginPath();ctx.arc(markerR*Math.cos(b),markerR*Math.sin(b),Math.min(n>22?8:10,markerR*Math.sin(a/2)*.72),0,TAU);ctx.fill()}
  }
  ctx.restore();
 }
@@ -176,7 +181,7 @@ function spin(){
 }
 function invalidate(c){clearResult(c);pruneQueue(c);persist();render()}
 const modal=$('#modal'),body=$('#modalBody'),footer=$('#modalFooter');
-function openModal(title,kind,{right=null,back=null}={}){if(spinning)return;closeSoundMenu();dialogKind=kind;modalReturn=back;$('#modalTitle').textContent=title;$('#modalRight').replaceChildren();if(right)$('#modalRight').append(right);body.replaceChildren();body.scrollTop=0;footer.replaceChildren();footer.hidden=true;if(!modal.open)modal.showModal()}
+function openModal(title,kind,{right=null,back=null}={}){if(spinning)return;closeSoundMenu();dialogKind=kind;modalReturn=back;$('#modalTitle').textContent=title;$('#modalRight').replaceChildren();if(right)$('#modalRight').append(right);body.replaceChildren();body.scrollTop=0;footer.replaceChildren();footer.hidden=true;if(!modal.open)modal.showModal();$('#modalTitle').focus({preventScroll:true})}
 function hideModal(){closeSoundMenu();if(modal.open)modal.close();dialogKind='';modalReturn=null;pendingEditor=null}
 function closeAction(){if(activeSoundMenu){closeSoundMenu(true);return}if(modalReturn){const f=modalReturn;modalReturn=null;f()}else hideModal()}
 $('#modalClose').addEventListener('click',closeAction);modal.addEventListener('cancel',e=>{e.preventDefault();closeAction()});
@@ -186,12 +191,12 @@ function list(){return el('div','list')}
 function showClasses(){pendingEditor=null;openModal('Meine Klassen','classes',{right:ib('plus','Klasse hinzufügen',()=>editClass())});let l=list();if(!state.classes.length)l.append(el('div','empty','Noch keine Klassen. Tippe auf das Plus, um eine Klasse anzulegen.'));
  for(const c of state.classes){let row=el('div','list-row'+(c.id===state.active?' active':''));let pick=el('button','class-select');pick.type='button';let check=icon('check');if(c.id!==state.active)check.style.visibility='hidden';pick.append(check,el('span','',c.name));pick.addEventListener('click',()=>{state.active=c.id;persist();hideModal();render()});row.append(pick,ib('edit',c.name+' bearbeiten',()=>editClass(c)),ib('trash',c.name+' löschen',()=>deleteClass(c),true));l.append(row)}body.append(l)}
 function deleteClass(c){openModal('Klasse löschen?','delete',{back:showClasses});body.append(el('p','', '„'+c.name+'“ und alle zugehörigen Schülernamen werden gelöscht.'));foot(button('Abbrechen',showClasses),button('Löschen',()=>{state.classes=state.classes.filter(k=>k.id!==c.id);if(state.active===c.id)state.active=state.classes[0]?.id||null;persist();render();showClasses();toast('Klasse gelöscht')},{cls:'action danger'}))}
-function editClass(c){let students=(c?.students||[]).map(s=>({...s}));let draftName=c?.name||'';openModal(c?'Klasse bearbeiten':'Neue Klasse','editor',{back:showClasses});let f=el('div','field');let lab=el('label','','Klassenname');lab.htmlFor='editClassName';let input=el('input');input.type='text';input.id='editClassName';input.placeholder='z. B. Mathe 10a';input.maxLength=80;input.value=draftName;f.append(lab,input);body.append(f,el('div','field-label','Schülerliste'));let holder=el('div');holder.style.marginTop='8px';body.append(holder);let actions=el('div','inline-actions'),count=el('p','subtle'),importPanel=el('div','field');importPanel.hidden=true;let text=el('textarea');text.placeholder='Emma\nLukas\nMia';text.setAttribute('aria-label','Schülernamen, ein Name pro Zeile');importPanel.append(el('label','','Namen einfügen (ein Name pro Zeile)'),text,button('Namen übernehmen',()=>{let names=text.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);if(!names.length){toast('Bitte Namen einfügen.');return}if(students.length+names.length>30){toast('Maximal 30 Schüler pro Klasse.');return}for(let name of names)students.push({id:uid(),name:name.slice(0,100),present:true});text.value='';importPanel.hidden=true;drawRoster()},{cls:'action'}));
- let add=button('Schüler hinzufügen',()=>{if(students.length>=30)return;students.push({id:uid(),name:'',present:true});drawRoster();let inputs=holder.querySelectorAll('input');inputs[inputs.length-1]?.focus()},{glyph:'plus'});let paste=button('Liste einfügen',()=>{importPanel.hidden=!importPanel.hidden;if(!importPanel.hidden)text.focus()},{glyph:'list'});actions.append(add,paste);body.append(actions,importPanel,count);
+function editClass(c){let students=(c?.students||[]).map(s=>({...s}));let draftName=c?.name||'';openModal(c?'Klasse bearbeiten':'Neue Klasse','editor',{back:showClasses});let f=el('div','field');let lab=el('label','','Klassenname');lab.htmlFor='editClassName';let input=el('input');input.type='text';input.id='editClassName';input.placeholder='z. B. Mathe 10a';input.maxLength=80;input.value=draftName;f.append(lab,input);body.append(f,el('div','field-label','Schülerliste'));let holder=el('div');holder.style.marginTop='8px';body.append(holder);let actions=el('div','inline-actions'),importPanel=el('div','field');importPanel.hidden=true;let text=el('textarea');text.placeholder='Emma\nLukas\nMia';text.setAttribute('aria-label','Schülernamen, ein Name pro Zeile');importPanel.append(el('label','','Namen einfügen (ein Name pro Zeile)'),text,button('Namen übernehmen',()=>{let names=text.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);if(!names.length){toast('Bitte Namen einfügen.');return}for(let name of names)students.push({id:uid(),name:name.slice(0,100),present:true});text.value='';importPanel.hidden=true;drawRoster()},{cls:'action'}));
+ let add=button('Schüler hinzufügen',()=>{students.push({id:uid(),name:'',present:true});drawRoster();let inputs=holder.querySelectorAll('input');inputs[inputs.length-1]?.focus()},{glyph:'plus'});let paste=button('Liste einfügen',()=>{importPanel.hidden=!importPanel.hidden;if(!importPanel.hidden)text.focus()},{glyph:'list'});actions.append(add,paste);body.append(actions,importPanel);
  function drawRoster(){holder.replaceChildren();let l=list();if(!students.length)l.append(el('div','empty','Noch keine Schüler. Füge einzelne Namen oder eine Liste hinzu.'));
- students.forEach((s,i)=>{let r=el('div','list-row'),inp=el('input');inp.type='text';inp.placeholder='Name';inp.value=s.name;inp.maxLength=100;inp.setAttribute('aria-label','Schülername '+(i+1));inp.addEventListener('input',()=>s.name=inp.value);r.append(inp,ib('trash','Schüler entfernen',()=>{students.splice(i,1);drawRoster()},true));l.append(r)});holder.append(l);count.textContent=students.length+' / 30 Schüler';add.disabled=students.length>=30;paste.disabled=students.length>=30}
+ students.forEach((s,i)=>{let r=el('div','list-row'),inp=el('input');inp.type='text';inp.placeholder='Name';inp.value=s.name;inp.maxLength=100;inp.setAttribute('aria-label','Schülername '+(i+1));inp.addEventListener('input',()=>s.name=inp.value);r.append(inp,ib('trash','Schüler entfernen',()=>{students.splice(i,1);drawRoster()},true));l.append(r)});holder.append(l)}
  drawRoster();foot(button('Abbrechen',showClasses),button('Speichern',()=>{let name=input.value.trim();if(!name){toast('Bitte einen Klassennamen eingeben.');input.focus();return}let valid=students.filter(s=>s.name.trim()).map(s=>({...s,name:s.name.trim()}));if(valid.length===0){toast('Bitte mindestens einen Schüler hinzufügen.');return}
- if(c){let oldOrder=c.order.filter(id=>valid.some(s=>s.id===id));c.name=name;c.students=valid;c.order=oldOrder.concat(shuffle(valid.filter(s=>!oldOrder.includes(s.id)).map(s=>s.id)));c.used=c.used.filter(id=>valid.some(s=>s.id===id));clearResult(c);pruneQueue(c)}else{let nc=newClass(name);nc.students=valid;nc.order=shuffle(valid.map(s=>s.id));state.classes.push(nc);state.active=nc.id}
+ if(c){let validIds=new Set(valid.map(s=>s.id)),oldOrder=c.order.filter(id=>validIds.has(id)),oldIds=new Set(oldOrder);c.name=name;c.students=valid;c.order=oldOrder.concat(shuffle(valid.filter(s=>!oldIds.has(s.id)).map(s=>s.id)));c.used=c.used.filter(id=>validIds.has(id));clearResult(c);pruneQueue(c)}else{let nc=newClass(name);nc.students=valid;nc.order=shuffle(valid.map(s=>s.id));state.classes.push(nc);state.active=nc.id}
  persist();render();showClasses();toast('Klasse gespeichert')},{cls:'action primary'}));}
 function showAttendance(){const c=cls();if(!c)return;openModal('Anwesenheit','attendance');let l=list();let count=el('p','subtle');const sync=()=>{count.textContent=c.students.filter(s=>s.present).length+' von '+c.students.length+' anwesend';invalidate(c)};const rows=()=>{l.replaceChildren();for(const s of [...c.students].sort((a,b)=>a.name.localeCompare(b.name,'de'))){let r=el('label','attendance-row'),cb=el('input');cb.type='checkbox';cb.checked=s.present;cb.addEventListener('change',()=>{s.present=cb.checked;sync()});r.append(cb,el('span','',s.name));l.append(r)}if(!c.students.length)l.append(el('div','empty','Keine Schüler vorhanden.'));count.textContent=c.students.filter(s=>s.present).length+' von '+c.students.length+' anwesend'};rows();body.append(count,l);foot(button('Alle anwesend',()=>{c.students.forEach(s=>s.present=true);rows();sync()}),button('Fertig',hideModal,{cls:'action primary'}))}
 
